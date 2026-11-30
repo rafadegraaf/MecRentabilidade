@@ -1,12 +1,14 @@
 /* ==========================================================================
    MÓDULO 6 — ENCERRAMENTO & AÇÃO (Slides 52 a 55 da V6 — 4 slides)
    Alinhado exatamente ao motor de index.html:
-   - Cada slide expõe { module: 6, render: () => ..., onMount }
-   - Suporte nativo a Tema Claro / Escuro via CSS tokens do index.html
-   - 100% dos textos originais da V6 preservados
+- Cada slide expõe { module: 6, render: () => ..., onMount }
+- Suporte nativo a Tema Claro / Escuro via CSS tokens do index.html
+- 100% dos textos originais da V6 preservados
    ========================================================================== */
 
 (function () {
+  const SURVEY_URL = 'https://docs.google.com/forms/d/e/1FAIpQLSeYkKSnrM5PJgbNj6zlfVi2b6xFzr6SIIHQAjfBDWT8s0JOeg/viewform';
+
   if (!document.getElementById('m6-styles')) {
     const style = document.createElement('style');
     style.id = 'm6-styles';
@@ -300,13 +302,6 @@
         flex-direction: column;
         justify-content: space-between;
       }
-      .m6-closing-center {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        text-align: center;
-        gap: 18px;
-      }
       .m6-closing-tag {
         background: rgba(255, 255, 255, 0.12);
         border: 1px solid rgba(255, 255, 255, 0.28);
@@ -385,11 +380,12 @@
         padding: 4px 10px;
         border-radius: 999px;
       }
-      .m6-qr-img {
+      .m6-qr-canvas {
         width: 192px;
         height: 192px;
         display: block;
         border-radius: 8px;
+        background: #FFFFFF;
       }
       .m6-qr-caption {
         font-size: 13px;
@@ -402,9 +398,240 @@
         font-weight: 600;
         color: #475569;
       }
-
     `;
     document.head.appendChild(style);
+  }
+
+  /* ==========================================================================
+     GERADOR DE QR CODE LOCAL (BYTE MODE, ECC-M, VERSÃO 6 — 41×41 MÓDULOS)
+     ========================================================================== */
+  function renderLocalQRCode(canvas, text) {
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const size = 41;
+    const modules = Array.from({ length: size }, () => Array(size).fill(null));
+    const isReserved = Array.from({ length: size }, () => Array(size).fill(false));
+
+    function setModule(r, c, dark, reserve = false) {
+      if (r < 0 || r >= size || c < 0 || c >= size) return;
+      modules[r][c] = Boolean(dark);
+      if (reserve) isReserved[r][c] = true;
+    }
+
+    function drawFinder(topR, leftC) {
+      for (let r = -1; r <= 7; r++) {
+        for (let c = -1; c <= 7; c++) {
+          const rr = topR + r;
+          const cc = leftC + c;
+          if (rr < 0 || rr >= size || cc < 0 || cc >= size) continue;
+          const inBorder = r === 0 || r === 6 || c === 0 || c === 6;
+          const inCenter = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+          setModule(rr, cc, inBorder || inCenter, true);
+        }
+      }
+    }
+
+    function drawAlignment(centerR, centerC) {
+      for (let r = -2; r <= 2; r++) {
+        for (let c = -2; c <= 2; c++) {
+          const isDark = Math.max(Math.abs(r), Math.abs(c)) === 2 || (r === 0 && c === 0);
+          setModule(centerR + r, centerC + c, isDark, true);
+        }
+      }
+    }
+
+    drawFinder(0, 0);
+    drawFinder(0, size - 7);
+    drawFinder(size - 7, 0);
+    drawAlignment(34, 34);
+
+    for (let i = 8; i < size - 8; i++) {
+      const dark = i % 2 === 0;
+      setModule(6, i, dark, true);
+      setModule(i, 6, dark, true);
+    }
+    setModule(size - 8, 8, true, true);
+
+    // Reserva áreas de formato e versão (V6)
+    for (let i = 0; i < 9; i++) {
+      if (i < size) {
+        isReserved[8][i] = true;
+        isReserved[i][8] = true;
+      }
+    }
+    for (let i = 0; i < 8; i++) {
+      isReserved[8][size - 1 - i] = true;
+      isReserved[size - 1 - i][8] = true;
+    }
+    for (let r = 0; r < 6; r++) {
+      for (let c = size - 11; c < size - 8; c++) {
+        isReserved[r][c] = true;
+        isReserved[c][r] = true;
+      }
+    }
+
+    // GF(256) com polinômio primitivo 0x11D
+    const exp = new Array(512);
+    const log = new Array(256);
+    let x = 1;
+    for (let i = 0; i < 255; i++) {
+      exp[i] = x;
+      log[x] = i;
+      x <<= 1;
+      if (x & 0x100) x ^= 0x11d;
+    }
+    for (let i = 255; i < 512; i++) exp[i] = exp[i - 255];
+
+    function gfMul(a, b) {
+      if (a === 0 || b === 0) return 0;
+      return exp[log[a] + log[b]];
+    }
+
+    function rsGeneratorPoly(ecLen) {
+      let poly = [1];
+      for (let i = 0; i < ecLen; i++) {
+        const next = new Array(poly.length + 1).fill(0);
+        for (let j = 0; j < poly.length; j++) {
+          next[j] ^= poly[j];
+          next[j + 1] ^= gfMul(poly[j], exp[i]);
+        }
+        poly = next;
+      }
+      return poly.slice(1);
+    }
+
+    function rsEncode(dataBytes, ecLen) {
+      const gen = rsGeneratorPoly(ecLen);
+      const ecc = new Array(ecLen).fill(0);
+      for (let i = 0; i < dataBytes.length; i++) {
+        const factor = dataBytes[i] ^ ecc[0];
+        ecc.shift();
+        ecc.push(0);
+        for (let j = 0; j < ecLen; j++) {
+          ecc[j] ^= gfMul(gen[j], factor);
+        }
+      }
+      return ecc;
+    }
+
+    // Versão 6-M: 2 blocos de dados (54 bytes cada = 108 bytes) + 18 bytes EC por bloco
+    const utf8 = new TextEncoder().encode(text);
+    const bits = [];
+    function pushBits(val, len) {
+      for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
+    }
+
+    pushBits(0b0100, 4); // Byte mode
+    pushBits(utf8.length, 8); // Character count (V1-9 byte mode = 8 bits)
+    for (let i = 0; i < utf8.length; i++) pushBits(utf8[i], 8);
+
+    const totalDataBytes = 108;
+    const totalDataBits = totalDataBytes * 8;
+    const termLen = Math.min(4, totalDataBits - bits.length);
+    if (termLen > 0) pushBits(0, termLen);
+    while (bits.length % 8 !== 0) bits.push(0);
+
+    const dataBytes = [];
+    for (let i = 0; i < bits.length; i += 8) {
+      let b = 0;
+      for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
+      dataBytes.push(b);
+    }
+    const pads = [0xec, 0x11];
+    let padIdx = 0;
+    while (dataBytes.length < totalDataBytes) {
+      dataBytes.push(pads[padIdx % 2]);
+      padIdx++;
+    }
+
+    const b1Data = dataBytes.slice(0, 54);
+    const b2Data = dataBytes.slice(54, 108);
+    const b1Ec = rsEncode(b1Data, 18);
+    const b2Ec = rsEncode(b2Data, 18);
+
+    const interleavedData = [];
+    for (let i = 0; i < 54; i++) {
+      interleavedData.push(b1Data[i]);
+      interleavedData.push(b2Data[i]);
+    }
+    const interleavedEc = [];
+    for (let i = 0; i < 18; i++) {
+      interleavedEc.push(b1Ec[i]);
+      interleavedEc.push(b2Ec[i]);
+    }
+
+    const finalStream = interleavedData.concat(interleavedEc);
+    const streamBits = [];
+    for (let i = 0; i < finalStream.length; i++) {
+      for (let j = 7; j >= 0; j--) streamBits.push((finalStream[i] >> j) & 1);
+    }
+
+    // Inserção em zigue-zague (máscara 0: (r + c) % 2 === 0)
+    let bitPtr = 0;
+    let upward = true;
+    for (let col = size - 1; col >= 1; col -= 2) {
+      if (col === 6) col = 5;
+      for (let step = 0; step < size; step++) {
+        const r = upward ? size - 1 - step : step;
+        for (let offset = 0; offset < 2; offset++) {
+          const c = col - offset;
+          if (!isReserved[r][c]) {
+            const rawBit = bitPtr < streamBits.length ? streamBits[bitPtr++] : 0;
+            const maskBit = (r + c) % 2 === 0 ? 1 : 0;
+            modules[r][c] = (rawBit ^ maskBit) === 1;
+          }
+        }
+      }
+      upward = !upward;
+    }
+
+    // bits de formato para ECC-M (00) + máscara 0 (000) -> 00000 -> BCH (15 bits): 0x5412
+    const formatBits = 0x5412;
+    for (let i = 0; i < 15; i++) {
+      const bit = ((formatBits >> (14 - i)) & 1) === 1;
+      if (i < 6) setModule(8, i, bit, true);
+      else if (i === 6) setModule(8, 7, bit, true);
+      else if (i === 7) setModule(8, 8, bit, true);
+      else if (i === 8) setModule(7, 8, bit, true);
+      else setModule(14 - i, 8, bit, true);
+
+      if (i < 8) setModule(size - 1 - i, 8, bit, true);
+      else setModule(8, size - 15 + i, bit, true);
+    }
+
+    // Informação de versão para V6 (000110 -> BCH 18 bits: 0x06794)
+    const verBits = 0x06794;
+    for (let i = 0; i < 18; i++) {
+      const bit = ((verBits >> i) & 1) === 1;
+      const r = Math.floor(i / 3);
+      const c = size - 11 + (i % 3);
+      setModule(r, c, bit, true);
+      setModule(c, r, bit, true);
+    }
+
+    const pxSize = 240;
+    const quiet = 2;
+    const cell = pxSize / (size + quiet * 2);
+    canvas.width = pxSize;
+    canvas.height = pxSize;
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, pxSize, pxSize);
+
+    ctx.fillStyle = '#0F172A';
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        if (modules[r][c]) {
+          const x0 = Math.floor((c + quiet) * cell);
+          const y0 = Math.floor((r + quiet) * cell);
+          const x1 = Math.ceil((c + quiet + 1) * cell);
+          const y1 = Math.ceil((r + quiet + 1) * cell);
+          ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+        }
+      }
+    }
   }
 
   function wrapM6(title, bodyHTML, footnote) {
@@ -634,9 +861,9 @@
                 <div class="m6-closing-bar"></div>
                 <p class="m6-closing-author">Rafael De Graaf • Mecanização e Tecnologia Agrícola • SENAR MT</p>
               </div>
-              <a href="https://docs.google.com/forms/d/e/1FAIpQLSeYkKSnrM5PJgbNj6zlfVi2b6xFzr6SIIHQAjfBDWT8s0JOeg/viewform" target="_blank" rel="noopener" class="m6-qr-card" title="Abrir Avaliação da Palestra">
+              <a href="${SURVEY_URL}" target="_blank" rel="noopener" class="m6-qr-card" title="Abrir Avaliação da Palestra">
                 <span class="m6-qr-badge">AVALIE A PALESTRA</span>
-                <img src="https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=6&data=https%3A%2F%2Fdocs.google.com%2Fforms%2Fd%2Fe%2F1FAIpQLSeYkKSnrM5PJgbNj6zlfVi2b6xFzr6SIIHQAjfBDWT8s0JOeg%2Fviewform" alt="QR Code Avaliação da Palestra" class="m6-qr-img">
+                <canvas id="m6-qr-canvas" class="m6-qr-canvas" width="240" height="240" aria-label="QR Code Avaliação da Palestra"></canvas>
                 <span class="m6-qr-caption">Pesquisa Rápida • Piloto</span>
                 <span class="m6-qr-sub">Aponte a câmera (1 min)</span>
               </a>
@@ -650,7 +877,11 @@
             </div>
           </div>
         </section>
-      `
+      `,
+      onMount: () => {
+        const canvas = document.getElementById('m6-qr-canvas');
+        renderLocalQRCode(canvas, SURVEY_URL);
+      }
     }
   ];
 
